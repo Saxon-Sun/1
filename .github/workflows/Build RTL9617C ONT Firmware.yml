@@ -3,8 +3,8 @@ name: Build RTL9617C ONT Firmware
 on:
   workflow_dispatch:
     inputs:
-      build_pt1500:
-        description: '编译光猫 PT1500 固件'
+      build_pt1500_h10:
+        description: '编译光猫 友华 PT1500-H10 (2.5G) 固件'
         required: true
         type: boolean
         default: true
@@ -39,8 +39,8 @@ jobs:
         id: set-matrix
         run: |
           TARGETS=()
-          [[ "${{ inputs.build_pt1500 }}" == "true" ]] && TARGETS+=("ont-pt1500")
-          # 👇 以后新增同芯片光猫机型，按上面格式追加即可（如 ont-xxxx） 👇
+          [[ "${{ inputs.build_pt1500_h10 }}" == "true" ]] && TARGETS+=("ont-pt1500-h10-2p5g")
+          # 👇 以后新增同芯片光猫机型，按上面格式追加即可（如 ont-xxxx-y） 👇
 
           PRIMARY_ONT="${TARGETS[0]:-}"
           echo "primary_ont=$PRIMARY_ONT" >> $GITHUB_OUTPUT
@@ -48,7 +48,7 @@ jobs:
           RAW_BRANCHES="${{ inputs.build_branches }}"
           read -ra BRANCHES <<< "${RAW_BRANCHES//,/ }"
 
-          if [ ${#TARGETS[@]} -eq 0 ] \vert{}\vert{} [ ${#BRANCHES[@]} -eq 0 ]; then
+          if [ ${#TARGETS[@]} -eq 0 ] || [ ${#BRANCHES[@]} -eq 0 ]; then
             echo "has_target=false" >> $GITHUB_OUTPUT
             echo "⚠️ 未选择任何光猫机型或分支"
           else
@@ -104,10 +104,10 @@ jobs:
         echo "正在检查目标名称: $TARGET_Name"
         TARGET_LOWER="${TARGET_Name,,}"
 
-        if [[ "$TARGET_LOWER" == *"pt1500"* ]]; then
-            echo "BUILD_TYPE=rtl9617c-ont" >> $GITHUB_ENV
-            echo "MODEL_NAME=pt1500" >> $GITHUB_ENV
-            echo "✅ 识别为芯片 ${CHIP_TYPE} / 光猫机型: pt1500"
+        if [[ "$TARGET_LOWER" == *"pt1500-h10"* ]] || [[ "$TARGET_LOWER" == *"pt1500"* ]]; then
+            echo "BUILD_TYPE=rtl9617c-ont-pt1500-h10" >> $GITHUB_ENV
+            echo "MODEL_NAME=pt1500-h10-2p5g" >> $GITHUB_ENV
+            echo "✅ 识别为芯片 ${CHIP_TYPE} / 光猫机型: pt1500-h10-2p5g"
         else
             echo "❌ 致命错误：无法从 '$TARGET_Name' 中识别光猫机型！"
             exit 1
