@@ -1,4 +1,4 @@
-name: Build ONT ImmortalWrt Firmware
+name: Build RTL9617C ONT Firmware
 
 on:
   workflow_dispatch:
@@ -40,7 +40,7 @@ jobs:
         run: |
           TARGETS=()
           [[ "${{ inputs.build_pt1500 }}" == "true" ]] && TARGETS+=("ont-pt1500")
-          # 👇 以后新增光猫机型，按上面格式追加即可 👇
+          # 👇 以后新增同芯片光猫机型，按上面格式追加即可（如 ont-xxxx） 👇
 
           PRIMARY_ONT="${TARGETS[0]:-}"
           echo "primary_ont=$PRIMARY_ONT" >> $GITHUB_OUTPUT
@@ -48,7 +48,7 @@ jobs:
           RAW_BRANCHES="${{ inputs.build_branches }}"
           read -ra BRANCHES <<< "${RAW_BRANCHES//,/ }"
 
-          if [ ${#TARGETS[@]} -eq 0 ] || [ ${#BRANCHES[@]} -eq 0 ]; then
+          if [ ${#TARGETS[@]} -eq 0 ] \vert{}\vert{} [ ${#BRANCHES[@]} -eq 0 ]; then
             echo "has_target=false" >> $GITHUB_OUTPUT
             echo "⚠️ 未选择任何光猫机型或分支"
           else
@@ -70,7 +70,7 @@ jobs:
   # 统一编译任务 (并行 + 缓存加速)
   # =======================================================
   build:
-    name: Build - ${{ matrix.target }} (${{ matrix.branch }})
+    name: Build - rtl9617c / ${{ matrix.target }} (${{ matrix.branch }})
     needs: init
     if: needs.init.outputs.has_target == 'true'
     runs-on: ubuntu-latest
@@ -84,6 +84,7 @@ jobs:
       matrix: ${{ fromJson(needs.init.outputs.matrix) }}
     env:
       TARGET_Name: ${{ matrix.target }}
+      CHIP_TYPE: rtl9617c
       REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt
       REPO_BRANCH: ${{ matrix.branch }}
       TZ: Asia/Shanghai
@@ -104,9 +105,9 @@ jobs:
         TARGET_LOWER="${TARGET_Name,,}"
 
         if [[ "$TARGET_LOWER" == *"pt1500"* ]]; then
-            echo "BUILD_TYPE=ont-pt1500" >> $GITHUB_ENV
+            echo "BUILD_TYPE=rtl9617c-ont" >> $GITHUB_ENV
             echo "MODEL_NAME=pt1500" >> $GITHUB_ENV
-            echo "✅ 识别为光猫机型: pt1500"
+            echo "✅ 识别为芯片 ${CHIP_TYPE} / 光猫机型: pt1500"
         else
             echo "❌ 致命错误：无法从 '$TARGET_Name' 中识别光猫机型！"
             exit 1
@@ -125,8 +126,8 @@ jobs:
 
     - name: Setup Virtual Disk (LVM)
       run: |
-        mnt_size=$(expr $(df -h /mnt | tail -1 | awk '{print $4}' | sed 's/[[:alpha:]]//g' | sed 's/\..*//') - 1)
-        root_size=$(expr $(df -h / | tail -1 | awk '{print $4}' | sed 's/[[:alpha:]]//g' | sed 's/\..*//') - 4)
+        mnt_size=$(expr$(df -h /mnt | tail -1 | awk '{print $4}' | sed 's/[[:alpha:]]//g' | sed 's/\..*//') - 1)
+        root_size=$(expr$(df -h / | tail -1 | awk '{print $4}' | sed 's/[[:alpha:]]//g' | sed 's/\..*//') - 4)
         sudo truncate -s "${mnt_size}"G /mnt/mnt.img
         sudo truncate -s "${root_size}"G /root.img
         sudo losetup /dev/loop6 /mnt/mnt.img
@@ -160,7 +161,7 @@ jobs:
     - name: Clone Source Code
       working-directory: /github-builder
       run: |
-        git clone --depth 1 $REPO_URL -b $REPO_BRANCH openwrt
+        git clone --depth 1 $REPO_URL -b$REPO_BRANCH openwrt
         ln -sf /github-builder/openwrt $GITHUB_WORKSPACE/openwrt
 
     - name: Restore Ccache
@@ -293,7 +294,7 @@ jobs:
       working-directory: /github-builder/openwrt
       if: steps.compile.outputs.status == 'success' && !cancelled()
       run: |
-        ./upload.sh $TARGET_Name ${{ inputs.pure_firmware }}
+        ./upload.sh "${CHIP_TYPE}-${TARGET_Name}" "${{ inputs.pure_firmware }}"
 
     - name: Delete Old Caches
       if: steps.compile.outputs.status == 'success' && !cancelled() && matrix.target == needs.init.outputs.primary_ont
