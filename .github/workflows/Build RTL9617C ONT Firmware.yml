@@ -1,33 +1,13 @@
-name: Build immortalwrt Firmware
+name: Build ONT ImmortalWrt Firmware
 
 on:
   workflow_dispatch:
     inputs:
-      build_x86_1:
-        description: '编译 x86 - 93'
-        required: false
+      build_pt1500:
+        description: '编译光猫 PT1500 固件'
+        required: true
         type: boolean
         default: true
-      build_x86_2:
-        description: '编译 x86 - 1102'
-        required: false
-        type: boolean
-        default: false
-      build_x86_3:
-        description: '编译 x86 - br'
-        required: false
-        type: boolean
-        default: false
-      build_n1:
-        description: '编译 N1 固件'
-        required: false
-        type: boolean
-        default: false
-      build_test:
-        description: '编译 临时 固件'
-        required: false
-        type: boolean
-        default: false
       ssh:
         description: '开启 SSH 连接 (调试用)'
         required: false
@@ -39,11 +19,11 @@ on:
         type: boolean
         default: false
       build_branches:
-        description: '分支 (如: openwrt-25.12,openwrt-24.10)'
+        description: '分支 (如: master,main)'
         required: true
         type: string
-        default: 'openwrt-25.12'
-        
+        default: 'master'
+
 jobs:
   # =======================================================
   # 初始化矩阵
@@ -53,47 +33,37 @@ jobs:
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       has_target: ${{ steps.set-matrix.outputs.has_target }}
-      primary_x86: ${{ steps.set-matrix.outputs.primary_x86 }}
+      primary_ont: ${{ steps.set-matrix.outputs.primary_ont }}
     steps:
       - name: Generate Build Matrix
         id: set-matrix
         run: |
           TARGETS=()
-          [[ "${{ inputs.build_x86_1 }}" == "true" ]] && TARGETS+=("immortalwrt-x86-93")
-          [[ "${{ inputs.build_x86_2 }}" == "true" ]] && TARGETS+=("immortalwrt-x86-1102")
-          [[ "${{ inputs.build_x86_3 }}" == "true" ]] && TARGETS+=("br-x86")
-          [[ "${{ inputs.build_n1 }}" == "true" ]] && TARGETS+=("immortalwrt-N1")
-          [[ "${{ inputs.build_test }}" == "true" ]] && TARGETS+=("immortalwrt-test")
-          
-          # 自动选举第一个被勾选的 x86 目标作为 Ccache 写入主节点，避免并发冲突或漏存
-          PRIMARY_X86=""
-          for t in "${TARGETS[@]}"; do
-            if [[ "${t,,}" == *"x86"* ]]; then
-              PRIMARY_X86="$t"
-              break
-            fi
-          done
-          echo "primary_x86=$PRIMARY_X86" >> $GITHUB_OUTPUT
+          [[ "${{ inputs.build_pt1500 }}" == "true" ]] && TARGETS+=("ont-pt1500")
+          # 👇 以后新增光猫机型，按上面格式追加即可 👇
+
+          PRIMARY_ONT="${TARGETS[0]:-}"
+          echo "primary_ont=$PRIMARY_ONT" >> $GITHUB_OUTPUT
 
           RAW_BRANCHES="${{ inputs.build_branches }}"
           read -ra BRANCHES <<< "${RAW_BRANCHES//,/ }"
-          
+
           if [ ${#TARGETS[@]} -eq 0 ] || [ ${#BRANCHES[@]} -eq 0 ]; then
-             echo "has_target=false" >> $GITHUB_OUTPUT
-             echo "⚠️ 未选择任何编译目标或未选择分支"
+            echo "has_target=false" >> $GITHUB_OUTPUT
+            echo "⚠️ 未选择任何光猫机型或分支"
           else
-             MATRIX_JSON=()
-             for t in "${TARGETS[@]}"; do
-               for b in "${BRANCHES[@]}"; do
-                 MATRIX_JSON+=("{\"target\": \"$t\", \"branch\": \"$b\"}")
-               done
-             done
-             
-             JSON_STRING=$(IFS=,; echo "${MATRIX_JSON[*]}")
-             echo "matrix={\"include\": [$JSON_STRING]}" >> $GITHUB_OUTPUT
-             echo "has_target=true" >> $GITHUB_OUTPUT
-             echo "✅ 生成的编译矩阵: [$JSON_STRING]"
-             echo "📦 本次 x86 缓存主节点: ${PRIMARY_X86:-无}"
+            MATRIX_JSON=()
+            for t in "${TARGETS[@]}"; do
+              for b in "${BRANCHES[@]}"; do
+                MATRIX_JSON+=("{\"target\": \"$t\", \"branch\": \"$b\"}")
+              done
+            done
+
+            JSON_STRING=$(IFS=,; echo "${MATRIX_JSON[*]}")
+            echo "matrix={\"include\": [$JSON_STRING]}" >> $GITHUB_OUTPUT
+            echo "has_target=true" >> $GITHUB_OUTPUT
+            echo "✅ 生成的光猫编译矩阵: [$JSON_STRING]"
+            echo "📦 本次缓存主节点: ${PRIMARY_ONT:-无}"
           fi
 
   # =======================================================
@@ -104,17 +74,17 @@ jobs:
     needs: init
     if: needs.init.outputs.has_target == 'true'
     runs-on: ubuntu-latest
-    
+
     permissions:
       contents: read
       actions: write
-    
+
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.init.outputs.matrix) }}
     env:
       TARGET_Name: ${{ matrix.target }}
-      REPO_URL: https://github.com/immortalwrt/immortalwrt
+      REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt
       REPO_BRANCH: ${{ matrix.branch }}
       TZ: Asia/Shanghai
 
@@ -127,27 +97,18 @@ jobs:
         path: Route-config-Files
         fetch-depth: 1
 
-    # =======================================================
-    # 核心步骤：自动识别架构
-    # =======================================================
     - name: Determine Architecture
       id: arch
       run: |
         echo "正在检查目标名称: $TARGET_Name"
         TARGET_LOWER="${TARGET_Name,,}"
-        
-        if [[ "$TARGET_LOWER" == *"n1"* ]]; then
-            echo "BUILD_TYPE=n1" >> $GITHUB_ENV
-            echo "✅ 识别为 N1 架构"
-        elif [[ "$TARGET_LOWER" == *"x86"* ]]; then
-            echo "BUILD_TYPE=x86" >> $GITHUB_ENV
-            echo "✅ 识别为 x86 架构"
-        elif [[ "$TARGET_LOWER" == *"test"* ]]; then
-            echo "BUILD_TYPE=test" >> $GITHUB_ENV
-            echo "✅ 识别为 Test 临时编译固件"
+
+        if [[ "$TARGET_LOWER" == *"pt1500"* ]]; then
+            echo "BUILD_TYPE=ont-pt1500" >> $GITHUB_ENV
+            echo "MODEL_NAME=pt1500" >> $GITHUB_ENV
+            echo "✅ 识别为光猫机型: pt1500"
         else
-            echo "❌ 致命错误：无法从 '$TARGET_Name' 中识别架构！"
-            echo "请确保 Target 名称包含 'x86', 'n1' 或 'test'。"
+            echo "❌ 致命错误：无法从 '$TARGET_Name' 中识别光猫机型！"
             exit 1
         fi
 
@@ -202,9 +163,6 @@ jobs:
         git clone --depth 1 $REPO_URL -b $REPO_BRANCH openwrt
         ln -sf /github-builder/openwrt $GITHUB_WORKSPACE/openwrt
 
-    # =======================================================
-    # 缓存机制 : 使用 env.BUILD_TYPE 和 REPO_BRANCH 作为 Key
-    # =======================================================
     - name: Restore Ccache
       uses: actions/cache/restore@v5
       with:
@@ -221,10 +179,10 @@ jobs:
         cp -r $GITHUB_WORKSPACE/Route-config-Files .
         ls -R Route-config-Files 2>/dev/null | head -n 5
         chmod +x Route-config-Files/diy/*.sh && mv Route-config-Files/diy/*.sh .
-        
+
         echo "阶段一：配置第三方 Feeds 与源码包..."
         ./diy.sh feeds "$TARGET_Name"
-        
+
         echo "更新并安装 Feeds..."
         ./scripts/feeds update -a > /dev/null
         ./scripts/feeds install -a
@@ -266,12 +224,12 @@ jobs:
       run: |
         export CCACHE_DIR=$(pwd)/.ccache
         mkdir -p "$CCACHE_DIR"
-        
+
         ccache -M 2G -F 0
         echo "====== Ccache 初始状态 ======"
         ccache -s
         echo "============================="
-        
+
         echo "开始编译..."
         if ! make -j$(nproc); then
             echo "❌ 多线程编译失败，显示磁盘使用情况..."
@@ -280,14 +238,14 @@ jobs:
             make -j1 V=s
         fi
         echo "✅ 编译流程结束"
-        
+
         echo "====== 编译后 Ccache 统计 ======"
         ccache -s
         echo "================================"
-        
+
         echo "显示磁盘使用情况..."
         df -h
-        
+
         echo "📦 统计体积最大的前 20 个软件包 (按实际文件大小排序)"
         if [ -d "bin/" ]; then
             find bin/ -type f \( -name "*.apk" -o -name "*.ipk" \) -exec du -b {} + 2>/dev/null | \
@@ -310,105 +268,42 @@ jobs:
         else
             echo "⚠️ 未找到 bin 目录，跳过体积统计"
         fi
-        
+
         echo "开始清理临时文件与冗余组件..."
         rm -rf build_dir
         rm -rf $(find ./bin/targets/ -type d -name "packages") 2>/dev/null || true
         find ./bin/targets/ -type f -name "*squashfs-rootfs*" -exec echo "🗑️  删除文件: {}" \; -delete
         ls -la "$GITHUB_WORKSPACE"/openwrt/bin/targets/*/*/* 2>/dev/null || true
-        
-        if [ -n "$(find bin/targets/ -name '*.tar.gz' -o -name '*.img*' -o -name '*.bin' 2>/dev/null)" ]; then
-             echo "status=success" >> $GITHUB_OUTPUT
+
+        if [ -n "$(find bin/targets/ -name '*.tar.gz' -o -name '*.img*' -o -name '*.bin' -o -name '*.ubi' -o -name '*.itb' 2>/dev/null)" ]; then
+            echo "status=success" >> $GITHUB_OUTPUT
         else
-             echo "⚠️ 未检测到固件产物，可能编译失败"
+            echo "⚠️ 未检测到固件产物，可能编译失败"
         fi
 
-    # ==========================================
-    # N1 特有步骤: 动态获取指定标签下最新内核版本
-    # ==========================================
-    - name: Get Latest Kernel Version (N1 Only)
-      if: steps.compile.outputs.status == 'success' && env.BUILD_TYPE == 'n1' && !cancelled()
-      id: get_kernel
-      env:
-        TARGET_KERNEL_REPO: "ophub/kernel"      # 目标仓库
-        TARGET_KERNEL_TAG: "kernel_flippy"      # 目标标签 (stable / beta / flippy)
-        TARGET_KERNEL_VER: "6.12"               # 目标基础版本 (6.12 / 6.1 / 6.6)
-      run: |
-        echo "=================================================="
-        echo "🎯 目标仓库: ${TARGET_KERNEL_REPO}"
-        echo "🏷️ 目标标签: ${TARGET_KERNEL_TAG}"
-        echo "📦 基础版本: ${TARGET_KERNEL_VER}"
-        echo "=================================================="
-        echo "正在请求 GitHub API 抓取最新内核..."
-        
-        LATEST_KERNEL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-          "https://api.github.com/repos/${TARGET_KERNEL_REPO}/releases/tags/${TARGET_KERNEL_TAG}" | \
-          jq -r '.assets[].name' | grep -E "^${TARGET_KERNEL_VER}\.[0-9]+\.tar\.gz$" | sort -V | tail -n 1 | sed 's/\.tar\.gz//')
-        
-        if [ -z "$LATEST_KERNEL" ]; then
-          echo "❌ 抓取失败！"
-          echo "可能的原因："
-          echo "  1. 该标签下根本不存在以 ${TARGET_KERNEL_VER} 开头的内核。"
-          echo "  2. 触发了 API 限制或网络波动。"
-          echo "=================================================="
-          exit 1
-        fi
-        
-        echo "✅ 抓取成功！最终选定的内核版本号为: "
-        echo "👉 ${LATEST_KERNEL}"
-        echo "=================================================="
-        echo "PACKIT_KERNEL_VER=$LATEST_KERNEL" >> $GITHUB_ENV
-        echo "PACKIT_KERNEL_REPO=$TARGET_KERNEL_REPO" >> $GITHUB_ENV
-
-    # ==========================================
-    # N1 特有步骤: 打包 Armvirt 为 OpenWrt
-    # ==========================================
-    - name: Package Armvirt as OpenWrt (N1 Only)
-      if: steps.compile.outputs.status == 'success' && env.BUILD_TYPE == 'n1' && !cancelled()
-      uses: unifreq/openwrt_packit@master
-      env:
-        OPENWRT_ARMSR: openwrt/bin/targets/*/*/*generic-rootfs.tar.gz
-        KERNEL_REPO_URL: ${{ env.PACKIT_KERNEL_REPO }}
-        KERNEL_VERSION_NAME: ${{ env.PACKIT_KERNEL_VER }}
-        KERNEL_AUTO_LATEST: false
-        PACKAGE_SOC: s905d
-        WHOAMI: Saxon
-        ENABLE_WIFI_K510: 1
-
-    # ==========================================
-    # 处理 Artifacts 和上传
-    # ==========================================
     - name: Prepare Artifacts
       working-directory: /github-builder/openwrt
       if: steps.compile.outputs.status == 'success' && !cancelled()
       run: |
         mkdir -p artifact/{firmware,package}
-        
-        if [ "$BUILD_TYPE" == "n1" ]; then
-          # N1 处理逻辑
-          ls -lh /opt/openwrt_packit/output
-          find /opt/openwrt_packit/output -type f -exec cp -f {} artifact/firmware/ \;
-        else
-          # x86 处理逻辑及兜底逻辑
-          find bin/targets/ -type f -exec cp -f {} artifact/firmware/ \;
-          find bin/packages/ -type f \( -name "*.ipk" -o -name "*.apk" \) -exec cp -f {} artifact/package/ \;
-        fi
+        find bin/targets/ -type f -exec cp -f {} artifact/firmware/ \;
+        find bin/packages/ -type f \( -name "*.ipk" -o -name "*.apk" \) -exec cp -f {} artifact/package/ \;
 
     - name: Upload Firmware via Script
       working-directory: /github-builder/openwrt
       if: steps.compile.outputs.status == 'success' && !cancelled()
       run: |
         ./upload.sh $TARGET_Name ${{ inputs.pure_firmware }}
-        
+
     - name: Delete Old Caches
-      if: steps.compile.outputs.status == 'success' && !cancelled() && (env.BUILD_TYPE == 'n1' || env.BUILD_TYPE == 'test' || matrix.target == needs.init.outputs.primary_x86)
+      if: steps.compile.outputs.status == 'success' && !cancelled() && matrix.target == needs.init.outputs.primary_ont
       uses: actions/github-script@v9
       with:
         script: |
           const buildType = process.env.BUILD_TYPE;
           const repoBranch = process.env.REPO_BRANCH;
-          
-          console.log(`🔍 [管理员模式] 正在清理 ${buildType} 架构旧缓存...`);
+
+          console.log(`🔍 [管理员模式] 正在清理 ${buildType} 旧缓存...`);
           const key_prefix = `${{ runner.os }}-ccache-${buildType}-${repoBranch}-`;
           try {
             const caches = await github.rest.actions.getActionsCacheList({
@@ -430,12 +325,12 @@ jobs:
           }
 
     - name: Save Ccache
-      if: steps.compile.outputs.status == 'success' && !cancelled() && (env.BUILD_TYPE == 'n1' || env.BUILD_TYPE == 'test' || matrix.target == needs.init.outputs.primary_x86)
+      if: steps.compile.outputs.status == 'success' && !cancelled() && matrix.target == needs.init.outputs.primary_ont
       uses: actions/cache/save@v5
       with:
         path: /github-builder/openwrt/.ccache
         key: ${{ runner.os }}-ccache-${{ env.BUILD_TYPE }}-${{ env.REPO_BRANCH }}-${{ github.run_id }}
-        
+
   # =======================================================
   # 清理历史记录
   # =======================================================
