@@ -158,7 +158,8 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
         }
-
+        echo "✅ [${label}] 选中分支: ${OWNER}/${repo}@${best_branch}"
+        echo "📦 [${label}] 检测到改动包: ${detected_pkgs:-无}"
         resolve_repo "immortalwrt-packages" "$MANUAL_PKG" "Packages 自动分支" "pkg_spec" "pkg_detected"
         resolve_repo "immortalwrt_luci" "$MANUAL_LUCI" "LuCI 自动分支" "luci_spec" "luci_detected"
 
