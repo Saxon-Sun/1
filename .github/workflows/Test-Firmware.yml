@@ -1,5 +1,7 @@
 name: Test-Firmware
 
+run-name: Build ${{ inputs.full_build && 'FULL' || (inputs.single_package || 'AUTO-PKG') }} / ${{ inputs.luci || 'AUTO-LUCI' }} (${{ inputs.build_branch }})
+
 on:
   workflow_dispatch:
     inputs:
@@ -21,18 +23,23 @@ on:
           - master
           - main
         default: 'openwrt-25.12'
+      full_build:
+        description: '勾选则强制完整固件编译 (优先级最高)'
+        required: false
+        type: boolean
+        default: false
       single_package:
-        description: '编译指定包 (多个用空格隔开，留空则编完整固件)'
+        description: '指定包 (多个用空格隔开；未勾选时与自动检测包合并)'
         required: false
         type: string
         default: ''
       packages:
-        description: 'Packages 源 (格式: 仓库名.git;分支名)'
+        description: 'Packages 源 (留空自动拉取最新分支；或填 仓库名.git;分支名)'
         required: false
         type: string
         default: ''
       luci:
-        description: 'LuCI 源 (格式: 仓库名.git;分支名)'
+        description: 'LuCI 源 (留空自动拉取最新分支；或填 仓库名.git;分支名)'
         required: false
         type: string
         default: ''
@@ -66,6 +73,127 @@ jobs:
         token: ${{ secrets.pw }}
         path: Route-config-Files
         fetch-depth: 1
+
+    - name: Resolve Latest Feeds Branches & Commits
+      id: resolve_feeds
+      env:
+        GH_TOKEN: ${{ secrets.pw }}
+        MANUAL_PKG: ${{ inputs.packages }}
+        MANUAL_LUCI: ${{ inputs.luci }}
+      run: |
+        set -euo pipefail
+        OWNER="Saxon-Sun"
+        AUTH_HEADER=()
+        [ -n "${GH_TOKEN:-}" ] && AUTH_HEADER=(-H "Authorization: Bearer ${GH_TOKEN}")
+
+        resolve_repo() {
+          local repo="$1"
+          local manual="$2"
+          local label="$3"
+          local out_spec_var="$4"
+          local out_pkgs_var="$5"
+
+          if [ -n "$manual" ]; then
+            echo "${out_spec_var}=${manual}" >> "$GITHUB_OUTPUT"
+            echo "### ${label}: 手动指定 \`${manual}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "${out_pkgs_var}=" >> "$GITHUB_OUTPUT"
+            return 0
+          fi
+
+          local branches_json candidates best_branch best_date b encoded_b commit_date
+          branches_json=$(curl -fsSL "${AUTH_HEADER[@]}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${OWNER}/${repo}/branches?per_page=50")
+
+          candidates=$(echo "$branches_json" | jq -r '.[] | select(.name != "master" and .name != "openwrt-25.12") | .name')
+
+          best_branch=""
+          best_date=""
+          for b in $candidates; do
+            encoded_b=$(jq -rn --arg v "$b" '$v|@uri')
+            commit_date=$(curl -fsSL "${AUTH_HEADER[@]}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${OWNER}/${repo}/commits/${encoded_b}" \
+              | jq -r '.commit.committer.date // empty')
+            if [ -n "$commit_date" ] && { [ -z "$best_date" ] || [[ "$commit_date" > "$best_date" ]]; }; then
+              best_date="$commit_date"
+              best_branch="$b"
+            fi
+          done
+
+          if [ -z "$best_branch" ]; then
+            echo "${out_spec_var}=" >> "$GITHUB_OUTPUT"
+            echo "${out_pkgs_var}=" >> "$GITHUB_OUTPUT"
+            echo "### ${label}: 仅存在 master / openwrt-25.12，使用默认配置" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            return 0
+          fi
+
+          echo "${out_spec_var}=${repo}.git;${best_branch}" >> "$GITHUB_OUTPUT"
+
+          local encoded_best commits_json latest_sha detected_pkgs
+          encoded_best=$(jq -rn --arg v "$best_branch" '$v|@uri')
+          commits_json=$(curl -fsSL "${AUTH_HEADER[@]}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${OWNER}/${repo}/commits?sha=${encoded_best}&per_page=10")
+
+          latest_sha=$(echo "$commits_json" | jq -r '.[0].sha // empty')
+          detected_pkgs=""
+          if [ -n "$latest_sha" ]; then
+            detected_pkgs=$(curl -fsSL "${AUTH_HEADER[@]}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${OWNER}/${repo}/commits/${latest_sha}" \
+              | jq -r '[.files[]?.filename | split("/") | .[1] // empty] | unique | .[]' \
+              | tr '\n' ' ' | xargs || true)
+          fi
+          echo "${out_pkgs_var}=${detected_pkgs}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### ${label}: [\`${OWNER}/${repo}@${best_branch}\`](https://github.com/${OWNER}/${repo}/tree/${encoded_best})"
+            [ -n "$detected_pkgs" ] && echo "- 自动检测改动目录/包: \`${detected_pkgs}\`"
+            echo ""
+            echo "| Commit | 说明 | 作者 | 日期 |"
+            echo "| --- | --- | --- | --- |"
+            echo "$commits_json" | jq -r '.[] | "| [`\(.sha[0:7])`](\(.html_url)) | \(.commit.message | split("\n")[0] | gsub("\\|"; "\\|")) | \(.commit.author.name) | \(.commit.author.date[0:10]) |"'
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+        }
+
+        resolve_repo "immortalwrt-packages" "$MANUAL_PKG" "Packages 自动分支" "pkg_spec" "pkg_detected"
+        resolve_repo "immortalwrt_luci" "$MANUAL_LUCI" "LuCI 自动分支" "luci_spec" "luci_detected"
+
+    - name: Compute Effective Build Targets
+      id: build_targets
+      env:
+        FULL_BUILD: ${{ inputs.full_build }}
+        MANUAL_SINGLE: ${{ inputs.single_package }}
+        AUTO_PKG: ${{ steps.resolve_feeds.outputs.pkg_detected }}
+        AUTO_LUCI: ${{ steps.resolve_feeds.outputs.luci_detected }}
+      run: |
+        set -euo pipefail
+        if [ "$FULL_BUILD" = "true" ]; then
+          echo "effective_single_pkg=" >> "$GITHUB_OUTPUT"
+          echo "mode=full" >> "$GITHUB_OUTPUT"
+          echo "### 编译模式: 完整固件 (已勾选 full_build)" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+
+        MERGED=$(printf '%s %s %s\n' "$MANUAL_SINGLE" "$AUTO_PKG" "$AUTO_LUCI" \
+          | tr ' ' '\n' \
+          | sed '/^$/d' \
+          | awk '!seen[$0]++' \
+          | tr '\n' ' ' \
+          | xargs || true)
+
+        echo "effective_single_pkg=${MERGED}" >> "$GITHUB_OUTPUT"
+        if [ -n "$MERGED" ]; then
+          echo "mode=single" >> "$GITHUB_OUTPUT"
+          echo "### 编译模式: 单包/合并编译 -> \`${MERGED}\`" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "mode=full" >> "$GITHUB_OUTPUT"
+          echo "### 编译模式: 完整固件 (未勾选且无指定/自动检测包)" >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Maximize Build Space
       uses: coder-xiaomo/free-disk-space@main
@@ -118,35 +246,35 @@ jobs:
         git clone --depth 1 $REPO_URL -b $REPO_BRANCH openwrt
         ln -sf /github-builder/openwrt $GITHUB_WORKSPACE/openwrt
 
-    # =======================================================
-    # 缓存机制 : 使用 env.BUILD_TYPE 和 REPO_BRANCH 作为 Key
-    # =======================================================
     - name: Restore Ccache
       uses: actions/cache/restore@v5
       with:
         path: /github-builder/openwrt/.ccache
-        key: ${{ runner.os }}-ccache-${{ env.BUILD_TYPE }}-${{ env.REPO_BRANCH }}-${{ github.run_id }}
+        key: ${{ runner.os }}-ccache-${{ env.REPO_NAME }}-${{ env.BUILD_TYPE }}-${{ env.REPO_BRANCH }}-${{ github.run_id }}
         restore-keys: |
-          ${{ runner.os }}-ccache-${{ env.BUILD_TYPE }}-${{ env.REPO_BRANCH }}-
-          ${{ runner.os }}-ccache-${{ env.BUILD_TYPE }}-
+          ${{ runner.os }}-ccache-${{ env.REPO_NAME }}-${{ env.BUILD_TYPE }}-${{ env.REPO_BRANCH }}-
+          ${{ runner.os }}-ccache-${{ env.REPO_NAME }}-${{ env.BUILD_TYPE }}-
 
-    # =======================================================
-    # 按需修改 feeds.conf.default
-    # =======================================================
     - name: Override feeds.conf.default
       working-directory: /github-builder/openwrt
       run: |
         echo "检查并处理 feeds.conf.default..."
-        
-        # 处理 Packages (格式: 仓库名.git;分支名 -> 自动拼接 https://github.com/Saxon-Sun/)
-        PKG_IN="${{ inputs.packages }}"
+
+        PKG_IN="${{ steps.resolve_feeds.outputs.pkg_spec }}"
         if [ -n "$PKG_IN" ]; then
           if [[ "$PKG_IN" == src-* ]]; then
             PKG_LINE="$PKG_IN"
           elif [[ "$PKG_IN" == http* ]]; then
             PKG_LINE="src-git packages $PKG_IN"
           else
-            PKG_LINE="src-git packages https://github.com/Saxon-Sun/${PKG_IN}"
+            PKG_REPO="${PKG_IN%%;*}"
+            PKG_BRANCH="${PKG_IN#*;}"
+            BASE_URL="https://github.com/Saxon-Sun/${PKG_REPO}"
+            if [ "$PKG_BRANCH" != "$PKG_IN" ] && [ -n "$PKG_BRANCH" ]; then
+              PKG_LINE="src-git packages ${BASE_URL};${PKG_BRANCH}"
+            else
+              PKG_LINE="src-git packages ${BASE_URL}"
+            fi
           fi
           echo "正在将 packages 替换为: $PKG_LINE"
           sed -i '/^src-git\(-full\)\? packages /d' feeds.conf.default
@@ -155,15 +283,21 @@ jobs:
           echo "packages 留空，保留源码默认配置"
         fi
 
-        # 处理 LuCI (格式: 仓库名.git;分支名 -> 自动拼接 https://github.com/Saxon-Sun/)
-        LUCI_IN="${{ inputs.luci }}"
+        LUCI_IN="${{ steps.resolve_feeds.outputs.luci_spec }}"
         if [ -n "$LUCI_IN" ]; then
           if [[ "$LUCI_IN" == src-* ]]; then
             LUCI_LINE="$LUCI_IN"
           elif [[ "$LUCI_IN" == http* ]]; then
             LUCI_LINE="src-git luci $LUCI_IN"
           else
-            LUCI_LINE="src-git luci https://github.com/Saxon-Sun/${LUCI_IN}"
+            LUCI_REPO="${LUCI_IN%%;*}"
+            LUCI_BRANCH="${LUCI_IN#*;}"
+            BASE_URL="https://github.com/Saxon-Sun/${LUCI_REPO}"
+            if [ "$LUCI_BRANCH" != "$LUCI_IN" ] && [ -n "$LUCI_BRANCH" ]; then
+              LUCI_LINE="src-git luci ${BASE_URL};${LUCI_BRANCH}"
+            else
+              LUCI_LINE="src-git luci ${BASE_URL}"
+            fi
           fi
           echo "正在将 luci 替换为: $LUCI_LINE"
           sed -i '/^src-git\(-full\)\? luci /d' feeds.conf.default
@@ -195,8 +329,7 @@ jobs:
       run: |
         echo "阶段二：应用自定义补丁与生成配置..."
         ./diy.sh config "$TARGET_Name" "${{ inputs.pure_firmware }}"
-        # 如果指定了 single_package，自动将其写入 .config 设为 =m (编译为独立安装包)
-        SINGLE_PKG="${{ inputs.single_package }}"
+        SINGLE_PKG="${{ steps.build_targets.outputs.effective_single_pkg }}"
         if [ -n "$SINGLE_PKG" ]; then
           for pkg in $SINGLE_PKG; do
             echo "🔧 强制开启软件包编译配置: CONFIG_PACKAGE_${pkg}=m"
@@ -240,9 +373,9 @@ jobs:
         echo "====== Ccache 初始状态 ======"
         ccache -s
         echo "============================="
-        SINGLE_PKG="${{ inputs.single_package }}"
+        SINGLE_PKG="${{ steps.build_targets.outputs.effective_single_pkg }}"
         if [ -n "$SINGLE_PKG" ]; then
-            echo "🎯 [单包测试模式] 仅编译指定软件包: $SINGLE_PKG"
+            echo "🎯 [单包/合并模式] 编译目标: $SINGLE_PKG"
             echo "1. 准备基础编译工具链与内核 (Tools, Toolchain & Kernel)..."
             make tools/install -j$(nproc)
             make toolchain/install -j$(nproc)
@@ -257,8 +390,8 @@ jobs:
                     exit 1
                 fi
             done
-            
-            echo "✅ 单包编译完成！"
+
+            echo "✅ 单包/合并编译完成！"
             if [ -n "$(find bin/packages/ -type f \( -name '*.ipk' -o -name '*.apk' \) 2>/dev/null)" ]; then
                 echo "pkg_status=success" >> $GITHUB_OUTPUT
             else
