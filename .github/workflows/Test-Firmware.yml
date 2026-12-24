@@ -19,7 +19,6 @@ on:
         type: choice
         options:
           - openwrt-25.12
-          - openwrt-24.10
           - master
           - main
         default: 'openwrt-25.12'
