@@ -21,7 +21,7 @@ on:
           - openwrt-25.12
           - master
           - main
-        default: 'openwrt-25.12'
+        default: 'master'
       full_build:
         description: '勾选则强制完整固件编译 (优先级最高)'
         required: false
